@@ -144,8 +144,9 @@ def find_loop(x, sr, period, start_min, length_targets, xfade, search_s=0.25, st
     best = None
     s_hi = min(len(x) - int(max(length_targets)) - 2, start_min + int(search_s * sr))
     s_step = max(1, int(period * step_periods))
+    match = int(min(xfade, max(12 * period, 0.012 * sr)))     # what is compared: the end of the fade, where the two must agree
     for s in range(max(start_min, xfade + 1), max(start_min, xfade + 1, s_hi) + 1, s_step):
-        ref = x[s - xfade:s]
+        ref = x[s - match:s]
         er = float(np.dot(ref, ref))
         if er <= 0:
             continue
@@ -160,7 +161,7 @@ def find_loop(x, sr, period, start_min, length_targets, xfade, search_s=0.25, st
                 e = s + L
                 if e > len(x) or L < 8:
                     continue
-                seg = x[e - xfade:e]
+                seg = x[e - match:e]
                 es = float(np.dot(seg, seg))
                 if es <= 0:
                     continue

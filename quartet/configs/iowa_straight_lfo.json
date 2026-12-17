@@ -1,0 +1,101 @@
+{
+ "name": "quartet_iowa_straight_lfo",
+ "bank_rate": 32000,
+ "level_db": 0,
+ "sources": {
+  "iowa": {
+   "kind": "iowa",
+   "path": "../../../sources/iowa_mis/pitches2014",
+   "survey": "../../../work/survey/iowa.csv"
+  }
+ },
+ "defaults": {
+  "source": "iowa",
+  "dynamic": "ff",
+  "mode": "straight",
+  "loop_s": [
+   0.16,
+   0.2,
+   0.24
+  ],
+  "loop_cycles": [
+   2
+  ],
+  "xfade_s": 0.03,
+  "attack_keep_s": 0.07,
+  "attack_natural": true,
+  "after_attack_s": 0.02,
+  "attack_max_s": 0.09,
+  "search_s": 1.0,
+  "join_search_s": 0.03,
+  "release_s": 0.45,
+  "env_attack_ms": 3,
+  "lfo": {
+   "rate_hz": 5.6,
+   "rate_per_octave": 0.15,
+   "cents": 11,
+   "cents_per_octave": 1.5,
+   "delay_s": 0.22,
+   "tremolo_db": 0.6
+  }
+ },
+ "instruments": [
+  {
+   "instrument": "violin",
+   "preset_name": "Violin",
+   "program": 40,
+   "range": [
+    55,
+    100
+   ],
+   "spacing": 2,
+   "first_offset": 1,
+   "rate_shift": 1
+  },
+  {
+   "instrument": "viola",
+   "preset_name": "Viola",
+   "program": 41,
+   "range": [
+    48,
+    88
+   ],
+   "spacing": 2,
+   "first_offset": 1,
+   "rate_shift": 6
+  },
+  {
+   "instrument": "cello",
+   "preset_name": "Cello",
+   "program": 42,
+   "range": [
+    36,
+    81
+   ],
+   "spacing": 2,
+   "first_offset": 1,
+   "rate_shift": 9
+  }
+ ],
+ "solo_strings": {
+  "name": "Solo Strings",
+  "program": 0,
+  "parts": [
+   {
+    "preset": "Cello",
+    "lo": 0,
+    "hi": 52
+   },
+   {
+    "preset": "Viola",
+    "lo": 53,
+    "hi": 66
+   },
+   {
+    "preset": "Violin",
+    "lo": 67,
+    "hi": 127
+   }
+  ]
+ }
+}

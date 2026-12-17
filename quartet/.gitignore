@@ -1,3 +1,4 @@
-realix/out/
+linux-build/out/
+linux-build/local.env
 __pycache__/
 *.pyc
