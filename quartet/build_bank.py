@@ -38,29 +38,36 @@ FLASH = 536576
 def pick_recording(pool, instrument, note, cfg):
     """the recording of `note` (or the nearest note within 2 semitones) on the string a player would choose: the highest
     open string at or below the note; among those the cleanest (survey clarity), preferring files TinySOL marks N (normal)."""
-    best = None
+    opens = OPEN[instrument]
+
+    def string_index(r):
+        s = r["string"]
+        if s.isdigit():                       # TinySOL: 1 is the highest string
+            return len(opens) - int(s)
+        return STRING_NAME[instrument].index(s)
+
+    def cost(r, dist):
+        n = note + dist
+        want = max([i for i, o in enumerate(opens) if o <= n] or [0])
+        if want > 0 and opens[want] == n:     # an open string cannot be played with vibrato and rings differently:
+            want -= 1                         # take the stopped note on the string below
+        c = abs(string_index(r) - want) * 10 + abs(dist) * 4
+        c += 0 if r.get("flag", "N") in ("N", "") else 2
+        c -= float(r.get("clarity") or 0.9) * 5
+        vib = float(r.get("vib_cents") or 0)
+        if cfg["mode"] == "vibrato":          # an even, moderate vibrato: a very wide one swings the level by 10 dB and more
+            c += max(0.0, vib - cfg.get("vibrato_max_cents", 16.0)) * 0.8 + (8 if vib < cfg.get("vibrato_min_cents", 2.5) + 1.5 else 0)
+        c += max(0.0, float(r.get("level_range") or 0) - 6.0) * 0.5
+        return c
+    best, best_cost = None, 1e9
     for dist in (0, 1, -1, 2, -2):
-        cands = [r for r in pool if r["instrument"] == instrument and r["note"] == note + dist and r["dynamic"] == cfg["dynamic"]]
-        if not cands:
-            continue
-        opens = OPEN[instrument]
-        want = max([i for i, o in enumerate(opens) if o <= note + dist] or [0])
-        if want > 0 and opens[want] == note + dist:       # an open string cannot be played with vibrato and rings differently:
-            want -= 1                                      # take the stopped note on the string below
-
-        def string_index(r):
-            s = r["string"]
-            if s.isdigit():                       # TinySOL: 1 is the highest string
-                return len(opens) - int(s)
-            return STRING_NAME[instrument].index(s)
-
-        def cost(r):
-            c = abs(string_index(r) - want) * 10
-            c += 0 if r.get("flag", "N") in ("N", "") else 3
-            c -= float(r.get("clarity") or 0.9) * 5
-            return c
-        best = min(cands, key=cost)
-        break
+        if abs(dist) == 2 and best is not None:
+            break
+        for r in pool:
+            if r["instrument"] == instrument and r["note"] == note + dist and r["dynamic"] == cfg["dynamic"]:
+                c = cost(r, dist)
+                if c < best_cost:
+                    best, best_cost = r, c
     return best
 
 
@@ -115,7 +122,26 @@ def make_zone(rec, root, rate_z, cfg, work, tag):
         strict = False
     else:
         targets = [s * rate_z for s in cfg["loop_s"]]
-        strict = True
+        strict = False
+    straight = not (cfg["mode"] == "vibrato" and vib_cents >= cfg.get("vibrato_min_cents", 2.5) and 4.0 <= vib_hz <= 7.5)
+    if straight:                                  # a straight tone must not change level inside its loop: even it out before the search
+        e = sp.envelope(y, rate_z, 60.0)
+        ref_level = float(np.median(e[start_min:max(start_min + 1, min(len(e), start_min + int(1.5 * rate_z)))]))
+        g = np.clip(ref_level / np.maximum(e, 1e-9), 0.5, 2.0)
+        g[:start_min] = g[start_min]             # the attack keeps its shape
+        y = y * g
+    elif cfg.get("ripple_limit_db"):              # a recorded vibrato that swings the level by more than this is pressed down to it
+        e = sp.envelope(y, rate_z, 25.0)
+        slow = sp.envelope(y, rate_z, 400.0)
+        dev = 20 * np.log10(np.maximum(e, 1e-9) / np.maximum(slow, 1e-9))
+        seg = dev[start_min:max(start_min + 1, min(len(dev), start_min + int(1.5 * rate_z)))]
+        swing = float(np.percentile(seg, 98) - np.percentile(seg, 2))
+        if swing > cfg["ripple_limit_db"]:
+            g = 10 ** (-dev * (1 - cfg["ripple_limit_db"] / swing) / 20)
+            g[:start_min] = 1.0
+            k = min(int(0.03 * rate_z), len(g) - start_min)
+            g[start_min:start_min + k] = 1 + (g[start_min:start_min + k] - 1) * np.linspace(0, 1, k)
+            y = y * g
     limit = min(len(y), int((held[-1] - start) * scale) if len(held) else len(y)) - int(0.05 * rate_z)
     limit = min(limit, start_min + int((cfg.get("search_s", 1.5) + 0.1) * rate_z) + int(max(targets)) + 4)
     best = sp.find_loop(y[:max(limit, start_min + int(max(targets)) + 4)], rate_z, period, start_min, targets, xfade,
@@ -157,8 +183,11 @@ def make_zone(rec, root, rate_z, cfg, work, tag):
         z, ls, le, join_corr = joined, ls - shift, le - shift, bc
     fade = max(8, int(cfg.get("fade_in_s", 0.004) * rate_z))
     z[:fade] *= np.linspace(0.0, 1.0, fade)
-    n_periods = round((le - ls) / period)
-    loop_cents = 1200 * math.log2(n_periods * period / (le - ls)) if n_periods else 0.0
+    # the pitch the loop really has: it holds a whole number of periods (the search matched its ends), so count them
+    lt, lhz, _ = sp.f0_track(np.tile(z[ls:le], 3) if le - ls < int(0.5 * rate_z) else z[ls:le], rate_z, sp.midi_hz(rec["note"]), span_semitones=1.0)
+    local = float(np.exp(np.mean(np.log(lhz)))) if len(lhz) else sp.midi_hz(rec["note"])
+    n_periods = max(1, round((le - ls) * local / rate_z))
+    loop_cents = 1200 * math.log2((n_periods * rate_z / (le - ls)) / sp.midi_hz(rec["note"]))
     peak = float(np.abs(z).max())
     z = z / peak * 0.97
     loud = sp.a_level(z[ls:le], rate_z * sp.midi_hz(root) / sp.midi_hz(rec["note"]))
@@ -170,7 +199,7 @@ def make_zone(rec, root, rate_z, cfg, work, tag):
             "vibrato_hz": round(vib_hz, 2), "vibrato_cents": round(vib_cents, 1), "loop_score": round(score, 4), "loop_corr": round(info["corr"], 4),
             "loop_periods": round(info["periods"], 2), "loop_cents": round(loop_cents, 2), "level_fix_db": round(level_fix, 2),
             "attack_s": round(ls / rate_z, 3), "join_corr": round(join_corr, 3), "loop_s": round((le - ls) / rate_z, 3), "rate": rate_z,
-            "recorded_attack_s": round((attack_end - onset) / sr, 3), "mode": "vibrato" if not strict else "straight"}
+            "recorded_attack_s": round((attack_end - onset) / sr, 3), "mode": "straight" if straight else "vibrato"}
 
 
 def lfo_mod(cfg, root):
@@ -187,8 +216,16 @@ def lfo_mod(cfg, root):
 
 
 def main():
-    cfg_path, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    cfg_path, out_dir = Path(args[0]), Path(args[1])
     cfg = json.loads(cfg_path.read_text())
+    opts = dict(a[2:].split("=", 1) if "=" in a else (a[2:], "1") for a in sys.argv[1:] if a.startswith("--"))
+    trims = json.loads(Path(opts["trim"]).read_text()) if "trim" in opts else {}     # --trim=file: cents to add per zone, from a measurement
+    if "no-lfo" in opts:                          # --no-lfo: the same bank without the LFO vibrato, to measure its tuning
+        cfg["name"] += "_nolfo"
+        cfg.get("defaults", {}).pop("lfo", None)
+        for i in cfg["instruments"]:
+            i.pop("lfo", None)
     name = cfg["name"]
     work = out_dir / f"{name}.work"
     work.mkdir(parents=True, exist_ok=True)
@@ -205,7 +242,10 @@ def main():
             if src.get("survey"):                 # clarity from the survey, to prefer clean takes
                 by = {Path(r["file"]).name: r for r in csv.DictReader(open((base / src["survey"]).resolve()))}
                 for r in pool:
-                    r["clarity"] = by.get(Path(r["file"]).name, {}).get("clarity") or 0.9
+                    row = by.get(Path(r["file"]).name, {})
+                    r["clarity"] = row.get("clarity") or 0.9
+                    r["vib_cents"] = row.get("vib_cents") or 0
+                    r["level_range"] = row.get("level_range") or 0
             pools[c["source"]] = [r for r in pool if r["technique"] in ("arco", "ord")]
         pool = pools[c["source"]]
         lo, hi = c["range"]
@@ -243,7 +283,7 @@ def main():
             z["sample"] = len(samples)
             samples.append({"file": f"{name}.work/{z['file']}", "name": f"{c['instrument']} {sp.note_name(z['root'])}"})
             env = {"attack": c.get("env_attack_ms", 4), "hold": 0, "decayTime": 0.001, "sustainDb": 0, "releaseTime": c.get("release_s", 0.45)}
-            out.append({"lo": z["lo"], "hi": z["hi"], "root": z["declared_root"], "fine": 0, "atten": z["atten_steps"], "pan": 0, "sample": z["sample"],
+            out.append({"lo": z["lo"], "hi": z["hi"], "root": z["declared_root"], "fine": -round(z["loop_cents"]) + trims.get(f"{c['instrument']}_{z['root']:03d}", 0), "atten": z["atten_steps"], "pan": 0, "sample": z["sample"],
                         "loop": z["loop"], "env": env, "mod": lfo_mod(c, z["root"]), "_true": z["root"], "_inst": c["instrument"]})
         spec_presets.append({"name": c["preset_name"], "program": c["program"], "zones": out})
         roots[c["preset_name"]] = {str(i): z["_true"] for i, z in enumerate(out)}

@@ -28,7 +28,8 @@
   "release_s": 0.45,
   "env_attack_ms": 12,
   "join_search_s": 0.06,
-  "attack_from_db": -9.0
+  "attack_from_db": -9.0,
+  "ripple_limit_db": 4.0
  },
  "instruments": [
   {
